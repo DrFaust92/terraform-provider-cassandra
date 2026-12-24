@@ -1,13 +1,11 @@
 package cassandra
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"regexp"
 	"slices"
 	"strings"
-	"text/template"
 
 	"github.com/gocql/gocql"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
@@ -22,10 +20,6 @@ import (
 )
 
 const (
-	deleteGrantRawTemplate = `REVOKE {{ .Privilege }} ON {{.ResourceType}} {{if .Keyspace }}"{{ .Keyspace}}"{{end}}{{if and .Keyspace .Identifier}}.{{end}}{{if .Identifier}}"{{.Identifier}}"{{end}} FROM "{{.Grantee}}"`
-	createGrantRawTemplate = `GRANT {{ .Privilege }} ON {{.ResourceType}} {{if .Keyspace }}"{{ .Keyspace}}"{{end}}{{if and .Keyspace .Identifier}}.{{end}}{{if .Identifier}}"{{.Identifier}}"{{end}} TO "{{.Grantee}}"`
-	readGrantRawTemplate   = `LIST {{ .Privilege }} ON {{.ResourceType}} {{if .Keyspace }}"{{ .Keyspace }}"{{end}}{{if and .Keyspace .Identifier}}.{{end}}{{if .Identifier}}"{{.Identifier}}"{{end}} OF "{{.Grantee}}"`
-
 	privilegeAll       = "all"
 	privilegeCreate    = "create"
 	privilegeAlter     = "alter"
@@ -61,10 +55,6 @@ const (
 )
 
 var (
-	templateDelete = template.Must(template.New("delete_grant").Parse(deleteGrantRawTemplate))
-	templateCreate = template.Must(template.New("create_grant").Parse(createGrantRawTemplate))
-	templateRead   = template.Must(template.New("read_grant").Parse(readGrantRawTemplate))
-
 	validIdentifierRegex = regexp.MustCompile(`^[^"]{1,256}$`)
 	validTableNameRegex  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_]{0,255}$`)
 
@@ -210,7 +200,7 @@ func (r *grantResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 			},
 			identifierFunctionName: schema.StringAttribute{
 				Optional:      true,
-				Description:   fmt.Sprintf("Name of the function. Required when `resource_type` is `%s`.", resourceFunction),
+				Description:   fmt.Sprintf("Name of the function followed by its argument types, such as `plus_one(int)`; a name alone means a function without arguments. Required when `resource_type` is `%s`.", resourceFunction),
 				PlanModifiers: replace,
 				Validators: []validator.String{
 					stringvalidator.RegexMatches(validIdentifierRegex, identifierMessage("function")),
@@ -301,19 +291,83 @@ func grantFromModel(m grantModel, validateOnly bool) (*Grant, error) {
 		grant.Identifier = v.ValueString()
 	}
 
+	if resourceType == resourceFunction && grant.Identifier != "" {
+		if _, _, err := splitFunction(grant.Identifier); err != nil {
+			return nil, err
+		}
+	}
+
 	return grant, nil
 }
 
-func render(t *template.Template, grant *Grant) (string, error) {
-	var buffer bytes.Buffer
-	if err := t.Execute(&buffer, grant); err != nil {
+// cqlIdentifier quotes s as a CQL identifier, doubling any double quote.
+func cqlIdentifier(s string) string {
+	return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
+}
+
+// splitFunction splits a function_name such as "fn(int, text)" into the name
+// and the argument types. A name without parentheses takes no arguments.
+func splitFunction(s string) (name, args string, err error) {
+	name, rest, found := strings.Cut(s, "(")
+	if !found {
+		return s, "", nil
+	}
+	args, ok := strings.CutSuffix(rest, ")")
+	if !ok || strings.ContainsAny(args, `"();`) {
+		return "", "", fmt.Errorf("function_name %q must be a name followed by its argument types in parentheses, such as fn(int, text)", s)
+	}
+	return strings.TrimSpace(name), args, nil
+}
+
+// resource returns the CQL resource of the grant, such as TABLE "ks"."t".
+func (g *Grant) resource() (string, error) {
+	switch g.ResourceType {
+	case resourceMbean, resourceMbeans:
+		// MBean names are string literals, not identifiers.
+		return fmt.Sprintf("%s '%s'", g.ResourceType, cqlEscape(g.Identifier)), nil
+	case resourceFunction:
+		name, args, err := splitFunction(g.Identifier)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("%s %s.%s(%s)", g.ResourceType, cqlIdentifier(g.Keyspace), cqlIdentifier(name), args), nil
+	}
+
+	var names []string
+	if g.Keyspace != "" {
+		names = append(names, cqlIdentifier(g.Keyspace))
+	}
+	if g.Identifier != "" {
+		names = append(names, cqlIdentifier(g.Identifier))
+	}
+	if len(names) == 0 {
+		return g.ResourceType, nil
+	}
+	return g.ResourceType + " " + strings.Join(names, "."), nil
+}
+
+// statement returns the GRANT, REVOKE or LIST statement for the grant, such as
+// statement("GRANT", "TO").
+func (g *Grant) statement(verb, preposition string) (string, error) {
+	res, err := g.resource()
+	if err != nil {
 		return "", err
 	}
-	return buffer.String(), nil
+	return fmt.Sprintf("%s %s ON %s %s %s", verb, g.Privilege, res, preposition, cqlIdentifier(g.Grantee)), nil
+}
+
+// describe returns the grant for errors and logs. It is not a String method:
+// the ID hashes the %+v form of Grant.
+func (g *Grant) describe() string {
+	res, err := g.resource()
+	if err != nil {
+		res = g.ResourceType
+	}
+	return fmt.Sprintf("%s on %s to %s", g.Privilege, res, g.Grantee)
 }
 
 func grantExists(session *gocql.Session, grant *Grant) (bool, error) {
-	query, err := render(templateRead, grant)
+	query, err := grant.statement("LIST", "OF")
 	if err != nil {
 		return false, err
 	}
@@ -337,9 +391,9 @@ func (r *grantResource) Create(ctx context.Context, req resource.CreateRequest, 
 		resp.Diagnostics.AddError("Invalid grant", err.Error())
 		return
 	}
-	query, err := render(templateCreate, grant)
+	query, err := grant.statement("GRANT", "TO")
 	if err != nil {
-		resp.Diagnostics.AddError("Unable to render grant", err.Error())
+		resp.Diagnostics.AddError("Invalid grant", err.Error())
 		return
 	}
 
@@ -351,7 +405,7 @@ func (r *grantResource) Create(ctx context.Context, req resource.CreateRequest, 
 
 	tflog.Debug(ctx, "creating grant", map[string]interface{}{"query": query})
 	if err := session.Query(query).Exec(); err != nil {
-		resp.Diagnostics.AddError("Unable to create grant", err.Error())
+		resp.Diagnostics.AddError("Unable to create grant", fmt.Sprintf("Granting %s failed: %s", grant.describe(), err))
 		return
 	}
 
@@ -382,7 +436,7 @@ func (r *grantResource) Read(ctx context.Context, req resource.ReadRequest, resp
 
 	exists, err := grantExists(session, grant)
 	if err != nil {
-		resp.Diagnostics.AddError("Unable to read grant", err.Error())
+		resp.Diagnostics.AddError("Unable to read grant", fmt.Sprintf("Listing %s failed: %s", grant.describe(), err))
 		return
 	}
 	if !exists {
@@ -414,9 +468,9 @@ func (r *grantResource) Delete(ctx context.Context, req resource.DeleteRequest, 
 		resp.Diagnostics.AddError("Invalid grant in state", err.Error())
 		return
 	}
-	query, err := render(templateDelete, grant)
+	query, err := grant.statement("REVOKE", "FROM")
 	if err != nil {
-		resp.Diagnostics.AddError("Unable to render grant", err.Error())
+		resp.Diagnostics.AddError("Invalid grant", err.Error())
 		return
 	}
 
@@ -426,8 +480,9 @@ func (r *grantResource) Delete(ctx context.Context, req resource.DeleteRequest, 
 	}
 	defer session.Close()
 
+	tflog.Debug(ctx, "revoking grant", map[string]interface{}{"query": query})
 	if err := session.Query(query).Exec(); err != nil {
-		resp.Diagnostics.AddError("Unable to delete grant", err.Error())
+		resp.Diagnostics.AddError("Unable to delete grant", fmt.Sprintf("Revoking %s failed: %s", grant.describe(), err))
 	}
 }
 

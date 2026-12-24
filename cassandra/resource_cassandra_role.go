@@ -203,8 +203,11 @@ func (r *roleResource) writeRole(ctx context.Context, session *gocql.Session, cr
 
 	for {
 		err := session.Query(query).Exec()
-		if err == nil || !strings.Contains(err.Error(), "can only be changed every") || time.Now().After(deadline) {
+		if err == nil || !strings.Contains(err.Error(), "can only be changed every") {
 			return err
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("password change still throttled after %s (timeouts.default): %w", timeout, err)
 		}
 		tflog.Debug(ctx, "password change throttled, retrying", map[string]interface{}{"role": plan.Name.ValueString(), "error": err.Error()})
 		select {
@@ -234,8 +237,9 @@ func (r *roleResource) Create(ctx context.Context, req resource.CreateRequest, r
 		return
 	}
 
+	tflog.Debug(ctx, "creating role", map[string]interface{}{"name": plan.Name.ValueString()})
 	if err := r.writeRole(ctx, session, true, &password, plan); err != nil {
-		resp.Diagnostics.AddError("Unable to create role", err.Error())
+		resp.Diagnostics.AddError("Unable to create role", fmt.Sprintf("Creating role %q failed: %s", plan.Name.ValueString(), err))
 		return
 	}
 
@@ -265,7 +269,7 @@ func (r *roleResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 		return
 	}
 	if err != nil {
-		resp.Diagnostics.AddError("Unable to read role", err.Error())
+		resp.Diagnostics.AddError("Unable to read role", fmt.Sprintf("Reading role %q failed: %s", name, err))
 		return
 	}
 
@@ -311,8 +315,9 @@ func (r *roleResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		}
 		password = &p
 	}
+	tflog.Debug(ctx, "updating role", map[string]interface{}{"name": plan.Name.ValueString(), "password_changed": password != nil})
 	if err := r.writeRole(ctx, session, false, password, plan); err != nil {
-		resp.Diagnostics.AddError("Unable to update role", err.Error())
+		resp.Diagnostics.AddError("Unable to update role", fmt.Sprintf("Updating role %q failed: %s", plan.Name.ValueString(), err))
 		return
 	}
 
@@ -334,8 +339,10 @@ func (r *roleResource) Delete(ctx context.Context, req resource.DeleteRequest, r
 	}
 	defer session.Close()
 
-	if err := session.Query(fmt.Sprintf(`DROP ROLE IF EXISTS '%s'`, cqlEscape(state.Name.ValueString()))).Exec(); err != nil {
-		resp.Diagnostics.AddError("Unable to delete role", err.Error())
+	name := state.Name.ValueString()
+	tflog.Debug(ctx, "deleting role", map[string]interface{}{"name": name})
+	if err := session.Query(fmt.Sprintf(`DROP ROLE IF EXISTS '%s'`, cqlEscape(name))).Exec(); err != nil {
+		resp.Diagnostics.AddError("Unable to delete role", fmt.Sprintf("Deleting role %q failed: %s", name, err))
 	}
 }
 

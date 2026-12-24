@@ -57,7 +57,7 @@ func (r *clusterResource) session(diags *diag.Diagnostics) *gocql.Session {
 	}
 	session, err := r.conn.cluster.CreateSession()
 	if err != nil {
-		diags.AddError("Unable to connect to Cassandra", fmt.Sprintf("Creating a session failed: %s", err))
+		diags.AddError("Unable to connect to Cassandra", fmt.Sprintf("Creating a session to %s (port %d) failed: %s", strings.Join(r.conn.cluster.Hosts, ", "), r.conn.cluster.Port, err))
 		return nil
 	}
 	if err := r.conn.checkLocalDC(session); err != nil {
