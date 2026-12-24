@@ -4,8 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/gocql/gocql"
@@ -98,19 +99,11 @@ func (r *keyspaceResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 }
 
 func keyspaceQuery(create bool, m keyspaceModel) string {
-	options := map[string]string{}
-	for k, v := range m.StrategyOptions.Elements() {
-		options[k] = v.(types.String).ValueString()
-	}
-	keys := make([]string, 0, len(options))
-	for k := range options {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
+	options := m.StrategyOptions.Elements()
 
 	query := fmt.Sprintf(`%s KEYSPACE %s WITH REPLICATION = { 'class' : '%s'`, boolToAction[create], m.Name.ValueString(), cqlEscape(m.ReplicationStrategy.ValueString()))
-	for _, k := range keys {
-		query += fmt.Sprintf(`, '%s' : '%s'`, cqlEscape(k), cqlEscape(options[k]))
+	for _, k := range slices.Sorted(maps.Keys(options)) {
+		query += fmt.Sprintf(`, '%s' : '%s'`, cqlEscape(k), cqlEscape(options[k].(types.String).ValueString()))
 	}
 	return query + fmt.Sprintf(` } AND DURABLE_WRITES = %t`, m.DurableWrites.ValueBool())
 }
