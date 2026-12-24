@@ -26,6 +26,32 @@
       "schedule": [
         "before 6am on monday"
       ]
+    },
+    {
+      "description": "A major bump of an indirect Go module changes its import path (/vN), which nothing imports, so go mod tidy drops it again; such PRs can never build. Direct dependencies pull indirect majors in when they need them.",
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchDepTypes": [
+        "indirect"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "gocql v2 is published as github.com/apache/cassandra-gocql-driver/v2 (its go.mod declares that path), so github.com/gocql/gocql/v2 cannot be built; moving to the new module is a manual migration.",
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchPackageNames": [
+        "github.com/gocql/gocql"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "enabled": false
     }
   ]
 }
