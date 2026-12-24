@@ -173,7 +173,7 @@ func (r *grantResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 			},
 			identifierPrivilege: schema.StringAttribute{
 				Required:      true,
-				Description:   fmt.Sprintf("Privilege to grant: `all`, `%s`.", strings.Join(allPrivileges, "`, `")),
+				Description:   "Privilege to grant: " + codeList(append([]string{privilegeAll}, allPrivileges...)) + ".",
 				PlanModifiers: replace,
 				Validators:    []validator.String{stringvalidator.OneOf(append([]string{privilegeAll}, allPrivileges...)...)},
 			},
@@ -185,13 +185,13 @@ func (r *grantResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 			},
 			identifierResourceType: schema.StringAttribute{
 				Required:      true,
-				Description:   fmt.Sprintf("Type of resource the privilege applies to: `%s`.", strings.Join(allResources, "`, `")),
+				Description:   "Type of resource the privilege applies to: " + codeList(allResources) + ".",
 				PlanModifiers: replace,
 				Validators:    []validator.String{stringvalidator.OneOf(allResources...)},
 			},
 			identifierKeyspaceName: schema.StringAttribute{
 				Optional:      true,
-				Description:   fmt.Sprintf("Keyspace of the resource. Required when `resource_type` is `%s`.", strings.Join(resourcesThatRequireKeyspaceQualifier, "`, `")),
+				Description:   "Keyspace of the resource. Required when `resource_type` is " + codeList(resourcesThatRequireKeyspaceQualifier) + ".",
 				PlanModifiers: replace,
 				Validators: []validator.String{
 					stringvalidator.RegexMatches(keyspaceRegex, "must be a valid keyspace name"),

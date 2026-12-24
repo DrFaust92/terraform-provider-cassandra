@@ -24,6 +24,11 @@ func cqlEscape(s string) string {
 	return strings.ReplaceAll(s, "'", "''")
 }
 
+// codeList formats values as "`a`, `b`, `c`" for descriptions.
+func codeList(values []string) string {
+	return "`" + strings.Join(values, "`, `") + "`"
+}
+
 // nullIfEmpty maps "" to null. State written by the SDKv2 provider holds ""
 // for optional strings that were never set; the framework expects null.
 func nullIfEmpty(v types.String) types.String {

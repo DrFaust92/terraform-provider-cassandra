@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -35,18 +36,24 @@ var (
 		"TLS1.3": tls.VersionTLS13,
 	}
 
-	allowedConsistencies = map[string]gocql.Consistency{
-		"ANY":          gocql.Any,
-		"ONE":          gocql.One,
-		"TWO":          gocql.Two,
-		"THREE":        gocql.Three,
-		"QUORUM":       gocql.Quorum,
-		"ALL":          gocql.All,
-		"LOCAL_QUORUM": gocql.LocalQuorum,
-		"EACH_QUORUM":  gocql.EachQuorum,
-		"LOCAL_ONE":    gocql.LocalOne,
+	tlsVersionNames = slices.Sorted(maps.Keys(allowedTLSProtocols))
+
+	// allowedConsistencies are the levels accepted by the consistency
+	// argument, named by their String method.
+	allowedConsistencies = []gocql.Consistency{
+		gocql.Any, gocql.One, gocql.Two, gocql.Three, gocql.Quorum, gocql.All,
+		gocql.LocalQuorum, gocql.EachQuorum, gocql.LocalOne,
 	}
+	consistencyNames = consistencyStrings(allowedConsistencies)
 )
+
+func consistencyStrings(cs []gocql.Consistency) []string {
+	names := make([]string, len(cs))
+	for i, c := range cs {
+		names[i] = c.String()
+	}
+	return names
+}
 
 var (
 	_ provider.Provider                     = &cassandraProvider{}
@@ -141,8 +148,8 @@ func (p *cassandraProvider) Schema(_ context.Context, _ provider.SchemaRequest, 
 			},
 			"min_tls_version": schema.StringAttribute{
 				Optional:    true,
-				Description: "Minimum TLS version used to connect to the cluster: one of `TLS1.0`, `TLS1.1`, `TLS1.2`, `TLS1.3`. Defaults to `TLS1.2`. Applies only when `use_ssl` is `true`.",
-				Validators:  []validator.String{stringvalidator.OneOf("TLS1.0", "TLS1.1", "TLS1.2", "TLS1.3")},
+				Description: "Minimum TLS version used to connect to the cluster: one of " + codeList(tlsVersionNames) + ". Defaults to `TLS1.2`. Applies only when `use_ssl` is `true`.",
+				Validators:  []validator.String{stringvalidator.OneOf(tlsVersionNames...)},
 			},
 			"protocol_version": schema.Int64Attribute{
 				Optional:    true,
@@ -151,8 +158,8 @@ func (p *cassandraProvider) Schema(_ context.Context, _ provider.SchemaRequest, 
 			},
 			"consistency": schema.StringAttribute{
 				Optional:    true,
-				Description: "Default consistency level for queries: one of `ANY`, `ONE`, `TWO`, `THREE`, `QUORUM`, `ALL`, `LOCAL_QUORUM`, `EACH_QUORUM`, `LOCAL_ONE`. Defaults to `QUORUM`.",
-				Validators:  []validator.String{stringvalidator.OneOf("ANY", "ONE", "TWO", "THREE", "QUORUM", "ALL", "LOCAL_QUORUM", "EACH_QUORUM", "LOCAL_ONE")},
+				Description: "Default consistency level for queries: one of " + codeList(consistencyNames) + ". Defaults to `QUORUM`.",
+				Validators:  []validator.String{stringvalidator.OneOf(consistencyNames...)},
 			},
 			"cql_version": schema.StringAttribute{
 				Optional:    true,
@@ -291,10 +298,11 @@ func clusterConfig(ctx context.Context, config providerModel) (*gocql.ClusterCon
 	}
 
 	consistencyName := stringOr(config.Consistency, gocql.Quorum.String())
-	consistency, ok := allowedConsistencies[consistencyName]
-	if !ok {
-		return nil, fmt.Errorf("consistency %q is not one of ANY, ONE, TWO, THREE, QUORUM, ALL, LOCAL_QUORUM, EACH_QUORUM, LOCAL_ONE", consistencyName)
+	i := slices.Index(consistencyNames, consistencyName)
+	if i < 0 {
+		return nil, fmt.Errorf("consistency %q is not one of %s", consistencyName, strings.Join(consistencyNames, ", "))
 	}
+	consistency := allowedConsistencies[i]
 
 	cluster := gocql.NewCluster(hosts...)
 	cluster.Port = int(port)
