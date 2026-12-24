@@ -1,7 +1,6 @@
 package cassandra
 
 import (
-	"bytes"
 	"fmt"
 	"regexp"
 	"strings"
@@ -126,6 +125,92 @@ func TestAccCassandraGrant_disappears(t *testing.T) {
 	})
 }
 
+func TestAccCassandraGrant_mbean(t *testing.T) {
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCassandraGrantDestroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccCassandraGrantConfig("grant_mbean_role", `
+    privilege     = "select"
+    resource_type = "mbean"
+    mbean_name    = "org.apache.cassandra.db:type=StorageService"
+`),
+				Check: testAccCassandraGrantExists("cassandra_grant.grant"),
+			},
+		},
+	})
+}
+
+func TestAccCassandraGrant_mbeans(t *testing.T) {
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCassandraGrantDestroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccCassandraGrantConfig("grant_mbeans_role", `
+    privilege     = "select"
+    resource_type = "mbeans"
+    mbean_pattern = "org.apache.cassandra.db:type=*"
+`),
+				Check: testAccCassandraGrantExists("cassandra_grant.grant"),
+			},
+		},
+	})
+}
+
+// The test cluster enables user_defined_functions_enabled.
+func TestAccCassandraGrant_function(t *testing.T) {
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCassandraGrantDestroy,
+		Steps: []resource.TestStep{
+			{
+				PreConfig: func() { testAccCreateFunction(t) },
+				Config: testAccCassandraGrantConfig("grant_function_role", `
+    privilege     = "execute"
+    resource_type = "function"
+    keyspace_name = "grant_test_udf"
+    function_name = "plus_one(int)"
+`),
+				Check: testAccCassandraGrantExists("cassandra_grant.grant"),
+			},
+		},
+	})
+}
+
+// testAccCreateFunction creates the grant_test_udf keyspace and its plus_one
+// function; Terraform cannot manage functions.
+func testAccCreateFunction(t *testing.T) {
+	session, err := testAccCluster().CreateSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	for _, q := range []string{
+		`CREATE KEYSPACE IF NOT EXISTS grant_test_udf WITH REPLICATION = { 'class' : 'SimpleStrategy', 'replication_factor' : 1 }`,
+		`CREATE OR REPLACE FUNCTION grant_test_udf.plus_one(i int) RETURNS NULL ON NULL INPUT RETURNS int LANGUAGE java AS 'return i + 1;'`,
+	} {
+		if err := session.Query(q).Exec(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		session, err := testAccCluster().CreateSession()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer session.Close()
+		if err := session.Query(`DROP KEYSPACE IF EXISTS grant_test_udf`).Exec(); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
 func TestAccCassandraGrant_invalidResourceForPrivilege(t *testing.T) {
 	resource.Test(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
@@ -188,11 +273,11 @@ func testAccGrantFromState(rs *terraform.ResourceState) *Grant {
 
 // testAccGrantRows runs LIST ... OF grantee and returns the number of rows.
 func testAccGrantRows(session *gocql.Session, grant *Grant) (int, error) {
-	var buffer bytes.Buffer
-	if err := templateRead.Execute(&buffer, grant); err != nil {
+	query, err := grant.statement("LIST", "OF")
+	if err != nil {
 		return 0, err
 	}
-	iter := session.Query(buffer.String()).Iter()
+	iter := session.Query(query).Iter()
 	rows := iter.NumRows()
 	return rows, iter.Close()
 }
@@ -238,11 +323,11 @@ func testAccCassandraGrantRevoke(resourceKey string) resource.TestCheckFunc {
 		}
 		defer session.Close()
 
-		var buffer bytes.Buffer
-		if err := templateDelete.Execute(&buffer, testAccGrantFromState(rs)); err != nil {
+		query, err := testAccGrantFromState(rs).statement("REVOKE", "FROM")
+		if err != nil {
 			return err
 		}
-		return session.Query(buffer.String()).Exec()
+		return session.Query(query).Exec()
 	}
 }
 
@@ -273,4 +358,37 @@ func testAccCassandraGrantDestroy(s *terraform.State) error {
 		}
 	}
 	return nil
+}
+
+func TestGrantStatement(t *testing.T) {
+	tests := []struct {
+		grant Grant
+		want  string
+	}{
+		{Grant{Privilege: "select", ResourceType: resourceAllKeyspaces, Grantee: "app"}, `GRANT select ON all keyspaces TO "app"`},
+		{Grant{Privilege: "select", ResourceType: resourceKeyspace, Keyspace: "ks", Grantee: `we"ird`}, `GRANT select ON keyspace "ks" TO "we""ird"`},
+		{Grant{Privilege: "modify", ResourceType: resourceTable, Keyspace: "ks", Identifier: "t", Grantee: "app"}, `GRANT modify ON table "ks"."t" TO "app"`},
+		{Grant{Privilege: "alter", ResourceType: resourceRole, Identifier: `r"x`, Grantee: "app"}, `GRANT alter ON role "r""x" TO "app"`},
+		{Grant{Privilege: "select", ResourceType: resourceMbean, Identifier: "org.apache.cassandra.db:type=Tables", Grantee: "app"}, `GRANT select ON mbean 'org.apache.cassandra.db:type=Tables' TO "app"`},
+		{Grant{Privilege: "select", ResourceType: resourceMbeans, Identifier: "a:type='x',*", Grantee: "app"}, `GRANT select ON mbeans 'a:type=''x'',*' TO "app"`},
+		{Grant{Privilege: "execute", ResourceType: resourceFunction, Keyspace: "ks", Identifier: "fn(int, frozen<map<text, int>>)", Grantee: "app"}, `GRANT execute ON function "ks"."fn"(int, frozen<map<text, int>>) TO "app"`},
+		{Grant{Privilege: "execute", ResourceType: resourceFunction, Keyspace: "ks", Identifier: "fn", Grantee: "app"}, `GRANT execute ON function "ks"."fn"() TO "app"`},
+	}
+	for _, tt := range tests {
+		got, err := tt.grant.statement("GRANT", "TO")
+		if err != nil {
+			t.Errorf("%+v: %s", tt.grant, err)
+			continue
+		}
+		if got != tt.want {
+			t.Errorf("got  %s\nwant %s", got, tt.want)
+		}
+	}
+
+	for _, id := range []string{"fn(int", "fn(int) x", `fn("t")`, "fn(int); DROP"} {
+		g := Grant{Privilege: "execute", ResourceType: resourceFunction, Keyspace: "ks", Identifier: id, Grantee: "app"}
+		if _, err := g.statement("GRANT", "TO"); err == nil {
+			t.Errorf("function_name %q: expected an error", id)
+		}
+	}
 }

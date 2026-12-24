@@ -131,7 +131,7 @@ func (r *keyspaceResource) Create(ctx context.Context, req resource.CreateReques
 	query := keyspaceQuery(true, plan)
 	tflog.Debug(ctx, "creating keyspace", map[string]interface{}{"query": query})
 	if err := session.Query(query).Exec(); err != nil {
-		resp.Diagnostics.AddError("Unable to create keyspace", err.Error())
+		resp.Diagnostics.AddError("Unable to create keyspace", fmt.Sprintf("Creating keyspace %q failed: %s", plan.Name.ValueString(), err))
 		return
 	}
 
@@ -163,7 +163,7 @@ func (r *keyspaceResource) Read(ctx context.Context, req resource.ReadRequest, r
 		return
 	}
 	if err != nil {
-		resp.Diagnostics.AddError("Unable to read keyspace", err.Error())
+		resp.Diagnostics.AddError("Unable to read keyspace", fmt.Sprintf("Reading keyspace %q failed: %s", name, err))
 		return
 	}
 
@@ -199,7 +199,7 @@ func (r *keyspaceResource) Update(ctx context.Context, req resource.UpdateReques
 	query := keyspaceQuery(false, plan)
 	tflog.Debug(ctx, "updating keyspace", map[string]interface{}{"query": query})
 	if err := session.Query(query).Exec(); err != nil {
-		resp.Diagnostics.AddError("Unable to update keyspace", err.Error())
+		resp.Diagnostics.AddError("Unable to update keyspace", fmt.Sprintf("Updating keyspace %q failed: %s", plan.Name.ValueString(), err))
 		return
 	}
 
@@ -220,8 +220,10 @@ func (r *keyspaceResource) Delete(ctx context.Context, req resource.DeleteReques
 	}
 	defer session.Close()
 
-	if err := session.Query(fmt.Sprintf(`DROP KEYSPACE IF EXISTS %s`, state.Name.ValueString())).Exec(); err != nil {
-		resp.Diagnostics.AddError("Unable to delete keyspace", err.Error())
+	name := state.Name.ValueString()
+	tflog.Debug(ctx, "deleting keyspace", map[string]interface{}{"name": name})
+	if err := session.Query(fmt.Sprintf(`DROP KEYSPACE IF EXISTS %s`, name)).Exec(); err != nil {
+		resp.Diagnostics.AddError("Unable to delete keyspace", fmt.Sprintf("Deleting keyspace %q failed: %s", name, err))
 	}
 }
 

@@ -24,6 +24,7 @@ services:
         sed -i \
           -e 's/^authenticator:.*/authenticator: PasswordAuthenticator/' \
           -e 's/^authorizer:.*/authorizer: CassandraAuthorizer/' \
+          -e 's/^user_defined_functions_enabled:.*/user_defined_functions_enabled: true/' \
           "$$conf"
         # Replace the client_encryption_options block.
         awk '/^client_encryption_options:/ { skip = 1; next } skip && /^[a-z]/ { skip = 0 } !skip' "$$conf" > /tmp/cassandra.yaml

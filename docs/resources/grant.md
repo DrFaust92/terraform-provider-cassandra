@@ -42,7 +42,7 @@ resource "cassandra_grant" "write_events" {
 
 ### Optional
 
-- `function_name` (String) Name of the function. Required when `resource_type` is `function`.
+- `function_name` (String) Name of the function followed by its argument types, such as `plus_one(int)`; a name alone means a function without arguments. Required when `resource_type` is `function`.
 - `keyspace_name` (String) Keyspace of the resource. Required when `resource_type` is `all functions in keyspace`, `function`, `keyspace`, `table`.
 - `mbean_name` (String) Name of the MBean. Required when `resource_type` is `mbean`.
 - `mbean_pattern` (String) Pattern selecting MBeans. Required when `resource_type` is `mbeans`.
